@@ -1,6 +1,7 @@
 package pool_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +29,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
 	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/chain"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
@@ -37,7 +40,8 @@ const (
 	envMax       = 1 << 20
 	envTarget    = 4 << 20
 	envMaxChunks = 1024
-	envVersion   = 1 // the block format version the codec writes
+	dataKeyLen   = 32 // an AES-256 key's bytes, the data key aes-gcm encrypts under
+	envVersion   = 1  // the block format version the codec writes
 
 	// smallMax is the codec's chunk maximum in the envs that put or get
 	// small blocks.
@@ -85,13 +89,17 @@ type env struct {
 func newCodec(tb testing.TB, maxChunk int, sum remote.Checksum, cfg ...transform.Config) *env {
 	tb.Helper()
 	ctx := context.Background()
-	c, err := chain.NewChain(ctx, cfg, keystest.NewMemory(), chain.Deps{
-		Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, Encrypts: func(entity.NamespaceID) bool { return false },
+	// A chain naming aes-gcm encrypts the env's namespace; any other does not.
+	encrypts := slices.ContainsFunc(cfg, func(c transform.Config) bool { return c.Name == "aes-gcm" })
+	ns := entity.NamespaceID{15: 1}
+	km := keystest.NewMemory()
+	km.Give(ns, keys.KindDataKey, "data-key-1", bytes.Repeat([]byte{9}, dataKeyLen))
+	c, err := chain.NewChain(ctx, cfg, km, chain.Deps{
+		Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, Encrypts: func(entity.NamespaceID) bool { return encrypts },
 	})
 	if err != nil {
 		tb.Fatalf("NewChain: %v", err)
 	}
-	ns := entity.NamespaceID{15: 1}
 	pin, err := c.Pin(ctx, ns)
 	if err != nil {
 		tb.Fatalf("Pin: %v", err)
