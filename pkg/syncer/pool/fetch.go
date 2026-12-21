@@ -37,8 +37,9 @@ func (f *flow) Prefetch(ctx context.Context, name remote.Name, want []remote.Chu
 // pulled: the call then queues in the fetch half charged at fetchSize(want),
 // and once dispatched its flight pulls the store's Get with each try's meter
 // on a goroutine of its own, handing each chunk to the caller, who yields it,
-// and retrying a get that failed before it handed anything within RFC 3
-// §2.4's bounds. A refusal, ctx ending while queued or while the flight runs,
+// and retrying a failed get within RFC 3 §2.4's bounds, each retry asking
+// only for the chunks not yet handed, and a chunk that failed verification
+// got again once. A refusal, ctx ending while queued or while the flight runs,
 // or the error that ended the transfer, is yielded once and ends the stream.
 // Leaving the loop, or ctx ending, detaches the caller, and the flight's get
 // stops once no caller is left; the slot is returned when the flight ends.
@@ -63,13 +64,14 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 	}
 }
 
-// get is one get try, pulled on the flight's goroutine: it hands each chunk
-// of the store's Get to the flight's callers, its window paused while they
-// hold it, and returns nil once the stream ended whole, or the error that
-// ended it: the store's, or the try's ctx's once a rule cut it or the last
-// caller left. Every error ends the try unhanded (RFC 3 §1.3: an error ends
-// the stream): the loop retries it while the try has handed nothing, and the
-// flight's callers are told the transfer's error once. ctx is checked as the
+// get is one get try, pulled on the flight's goroutine: it asks the store's
+// Get for what the flight has not handed yet (see rest), hands each chunk to
+// the flight's callers, its window paused while they hold it, and returns nil
+// once the stream ended whole, or the error that ended it: the store's, or
+// the try's ctx's once a rule cut it or the last caller left. Every error
+// ends the try unhanded (RFC 3 §1.3: an error ends the stream): the loop
+// retries it, resuming, and the flight's callers are told the transfer's
+// error once. ctx is checked as the
 // next chunk comes, not as the last one is handed, so a stream whose last
 // chunk was handed ends whole even if ctx ends before the codec returns.
 func (fl *flight) get(ctx context.Context, m remote.Meter) error {
@@ -77,7 +79,11 @@ func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 	h, tr := l.h, l.lastTry
 	pulled := h.clock.Elapsed()
 	defer func() { l.inStore += h.clock.Elapsed() - pulled }()
-	for ch, err := range l.cl.f.store.store.Get(ctx, l.name, fl.want, m) {
+	want := fl.rest()
+	if want == nil {
+		m.Index = fl.onIndex
+	}
+	for ch, err := range l.cl.f.store.store.Get(ctx, l.name, want, m) {
 		now := h.clock.Elapsed()
 		l.inStore += now - pulled
 		pulled = now

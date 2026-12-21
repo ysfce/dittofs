@@ -34,6 +34,12 @@ type flight struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 
+	// On the flight's goroutine: the block's chunks, as a whole-block get
+	// reported them, kept across tries, and the func the get reports them
+	// to, set once for a whole-block flight.
+	index   []remote.ChunkRange
+	onIndex func([]remote.ChunkRange)
+
 	mu        sync.Mutex
 	callers   []*caller
 	delivered bool // the store's stream ended whole: nothing more is to come
@@ -68,8 +74,11 @@ func (h *half) startFlight(ctx context.Context, c *caller, name remote.Name, wan
 	}
 	fl := &flight{h: h, want: want, callers: []*caller{c}, over: make(chan struct{})}
 	fl.ctx, fl.cancel = context.WithCancelCause(context.WithoutCancel(ctx))
-	fl.l = &loop{name: name, dir: remote.DirGet}
+	fl.l = &loop{name: name, dir: remote.DirGet, fl: fl}
 	fl.l.attempt = fl.get
+	if len(want) == 0 {
+		fl.onIndex = func(rs []remote.ChunkRange) { fl.index = append(fl.index[:0], rs...) }
+	}
 	fl.cl = h.newCall(c.flow, c.class, c.flow.p.fetchSize(want))
 	fl.cl.fl = fl
 	if err := h.admit(fl.cl); err != nil {
@@ -135,6 +144,32 @@ func (fl *flight) hand(c remote.Chunk) {
 		case <-cr.gone:
 		}
 	}
+}
+
+// rest is what the flight's next try asks for (RFC 3 §2.4): the positions not
+// handed yet, of want, or of the block's index once a whole-block get
+// reported it, as ranges, so a retry resumes past every chunk delivered and a
+// whole-block one skips the header, whose name check passed before any chunk
+// was handed; nil, the whole block, while neither is known. Chunks are handed
+// in the order asked and a try ends at its first error, so what was handed is
+// always a prefix. It is read on the flight's goroutine, which alone moves
+// handed, and is a subslice of want or index, never written.
+func (fl *flight) rest() []remote.ChunkRange {
+	all := fl.want
+	if len(all) == 0 {
+		all = fl.index
+	}
+	if all == nil {
+		return nil
+	}
+	return all[fl.handed:]
+}
+
+// more reports whether the flight has anything left to ask for: the whole
+// block, its index unknown, or a position not handed yet.
+func (fl *flight) more() bool {
+	r := fl.rest()
+	return r == nil || len(r) > 0
 }
 
 // finished marks the store's stream as ended whole, so a caller whose ctx
