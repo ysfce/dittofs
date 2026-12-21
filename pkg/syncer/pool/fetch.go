@@ -71,9 +71,9 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 // the try's ctx's once a rule cut it or the last caller left. Every error
 // ends the try unhanded (RFC 3 §1.3: an error ends the stream): the loop
 // retries it, resuming, and the flight's callers are told the transfer's
-// error once. ctx is checked as the
-// next chunk comes, not as the last one is handed, so a stream whose last
-// chunk was handed ends whole even if ctx ends before the codec returns.
+// error once. ctx is checked as the next chunk comes, not as the last one is
+// handed, so a stream whose last chunk was handed ends whole even if ctx ends
+// before the codec returns.
 func (fl *flight) get(ctx context.Context, m remote.Meter) error {
 	l := fl.l
 	h, tr := l.h, l.lastTry

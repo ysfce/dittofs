@@ -56,11 +56,8 @@ func (e *env) putBlock(t *testing.T, i int) (remote.Name, []remote.Chunk, []remo
 		b := bytes.Repeat([]byte{byte(i), byte(j + 1)}, 500)
 		cs[j] = remote.Chunk{Hash: sha256.Sum256(b), Bytes: b}
 	}
-	p := e.suitePut(chunksOf(cs))
-	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
-		t.Fatalf("put of block %d through the codec = %v, want nil", i, err)
-	}
-	return p.Name, cs, p.Stored()
+	name, ranges := e.putStored(t, cs)
+	return name, cs, ranges
 }
 
 // drain ranges over seq to its end, returning the chunks it yielded, their

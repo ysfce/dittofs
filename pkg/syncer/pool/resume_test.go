@@ -19,7 +19,7 @@ import (
 	_ "github.com/cubbit/dittofs/pkg/transform/encrypt/aesgcm" // registers aes-gcm
 )
 
-// resumeChunk is the bytes of each chunk of the resume rows' blocks, under the
+// resumeChunk is the bytes of each chunk of the six-chunk block, under the
 // env's chunk cap.
 const resumeChunk = 1000
 
@@ -111,8 +111,7 @@ func TestFetchCutAroundItsHeader(t *testing.T) {
 		t.Run(tc.what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newEnv(t, 1, 1, smallMax)
-				cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
-				name, ranges := e.putStored(t, cs)
+				name, cs, ranges := e.putBlock(t, 1)
 				rec, f, _ := e.recorded(t)
 				// The header ends where chunk 0's body starts.
 				undo, _ := e.faults(t).Cut(remote.DirGet, tc.cut(ranges[0].Range.Off), 1)
@@ -137,8 +136,7 @@ func TestFetchFailingAfterItsLastChunkIsNotRetried(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t, 1, 1, smallMax)
-		cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
-		name, _ := e.putStored(t, cs)
+		name, cs, _ := e.putBlock(t, 1)
 		rc, _, err := e.mem.Get(t.Context(), name, remote.Range{})
 		if err != nil {
 			t.Fatalf("Get of the stored block = %v, want nil", err)
@@ -196,8 +194,7 @@ func TestFetchReGetsAChunkThatFailedVerificationOnce(t *testing.T) {
 					e := newEnvOver(t, 1, 1, smallMax, remote.ChecksumNone, chain.cfg...)
 					o := &outcomes{}
 					pool.SetOutcomeHook(e.s, pool.FetchHalf, o.hook)
-					cs := chunksOfSize(1, chunksPerBlock, resumeChunk)
-					name, ranges := e.putStored(t, cs)
+					name, cs, ranges := e.putBlock(t, 1)
 					rec, f, id := e.recorded(t)
 					times := 1
 					if every {
@@ -254,7 +251,7 @@ func TestFetchPastTheEndIsReportedAtOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t, 1, 1, smallMax)
-		name, ranges := e.putStored(t, chunksOfSize(1, chunksPerBlock, resumeChunk))
+		name, _, ranges := e.putBlock(t, 1)
 		rec, f, id := e.recorded(t)
 		last := ranges[len(ranges)-1]
 		past := []remote.ChunkRange{{Hash: last.Hash, Range: remote.Range{Off: last.Range.Off + last.Range.Len, Len: last.Range.Len}}}
