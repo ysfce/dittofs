@@ -25,7 +25,8 @@ type LossEvent struct {
 
 	// Synced is whether the dropped record was synced when it was dropped.
 	// It is false for a failed window, a read-only failure and any other
-	// unsynced drop.
+	// unsynced drop, and for a withdrawal (Withdrawal), whatever the
+	// withdrawn copy's own sync.
 	Synced bool
 
 	// ReadOnly reports that the read-only transition failed the record. The
@@ -65,6 +66,17 @@ const (
 	// LossAcknowledged is an extent an operator acknowledged as unreadable.
 	LossAcknowledged
 )
+
+// Withdrawal reports whether a loss of reason r with synced bit synced is the
+// withdrawal of a repack copy an abandoned unit left on disk: superseded with
+// the synced bit clear, a pair no other loss carries. A withdrawal drops the
+// named copy whole at open and publishes no loss event, for it reports
+// nothing lost: the copy's source still holds the bytes.
+//
+// decision: the pair is the withdrawal's mark rather than a reason of its
+// own, which would change the loss record's format. Overturned by any other
+// loss that ever needs a superseded reason with the synced bit clear.
+func Withdrawal(r LossReason, synced bool) bool { return r == LossSuperseded && !synced }
 
 // OwedReason is why the metadata reconcile is owed (RFC 1 section 3.7): the
 // figure Stats.Recovery answers with Owed, for the journal's

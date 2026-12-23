@@ -45,6 +45,18 @@ type CutGuard struct {
 	// findable for the retry.
 	wants map[pieceKey][]wantedExtent
 	moved map[pieceKey][]index.Piece
+	// unwithdrawn holds, per file and version, the copies abandoned units
+	// left on disk and could not withdraw — or kept for a deferred loss's
+	// kept part — whatever any drop wanted: the drop that cuts a piece
+	// they overlap names them as it names moved's placements.
+	//
+	// decision: the two sets share the drop's reading (MovedFrom) and its
+	// exit (ForgetMoved): an entry leaves once a loss record names it or
+	// its segment leaves the set, the rules both need. The third exit, a
+	// placement the drop's cut takes itself, never meets an unwithdrawn
+	// copy, which no index entry points at. Overturned by an entry of
+	// either set that needs an exit the other must not take.
+	unwithdrawn map[pieceKey][]index.Piece
 }
 
 // pieceKey is the identity a drop names its piece by: the file whose content
@@ -77,7 +89,8 @@ type dropKey struct {
 // NewCutGuard returns a guard with no flight and no drop.
 func NewCutGuard() *CutGuard {
 	return &CutGuard{flights: map[core.SegmentID]*flight{}, dropping: map[dropKey]int{},
-		wants: map[pieceKey][]wantedExtent{}, moved: map[pieceKey][]index.Piece{}}
+		wants: map[pieceKey][]wantedExtent{}, moved: map[pieceKey][]index.Piece{},
+		unwithdrawn: map[pieceKey][]index.Piece{}}
 }
 
 // begin opens the flight of seg for file, before the copier appends a copy
@@ -224,11 +237,15 @@ func (g *CutGuard) noteMoved(file core.FileID, sc index.Piece) {
 	if !g.wantsLocked(file, sc.Extent, sc.Version) {
 		return
 	}
-	k := pieceKey{file, sc.Version}
-	if slices.Contains(g.moved[k], sc) {
-		return
+	addLocked(g.moved, file, sc)
+}
+
+// addLocked adds p of file to set once. The caller holds mu.
+func addLocked(set map[pieceKey][]index.Piece, file core.FileID, p index.Piece) {
+	k := pieceKey{file, p.Version}
+	if !slices.Contains(set[k], p) {
+		set[k] = append(set[k], p)
 	}
-	g.moved[k] = append(g.moved[k], sc)
 }
 
 // noteUnwithdrawn records p, a copy an abandoned unit could not withdraw on
@@ -244,25 +261,23 @@ func (g *CutGuard) noteUnwithdrawn(file core.FileID, p index.Piece) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	k := pieceKey{file, p.Version}
-	if !slices.Contains(g.moved[k], p) {
-		g.moved[k] = append(g.moved[k], p)
-	}
+	addLocked(g.unwithdrawn, file, p)
 }
 
 // MovedFrom answers every recorded placement a repack moved a piece of file
 // at version v, overlapping extent e, away from — the sources its copies
 // displaced while some drop wanted the piece — in the order the units moved
-// them. The answer is a copy, so the caller owns it.
+// them, then every unwithdrawn copy of the piece overlapping e. The answer
+// is a copy, so the caller owns it.
 func (g *CutGuard) MovedFrom(file core.FileID, e core.Extent, v core.Version) []index.Piece {
 	if g == nil {
 		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	ms := g.moved[pieceKey{file, v}]
+	k := pieceKey{file, v}
 	var out []index.Piece
-	for _, q := range ms {
+	for _, q := range slices.Concat(g.moved[k], g.unwithdrawn[k]) {
 		if piecesOverlap(q.Extent.Off, q.Extent.Len, e.Off, e.Len) {
 			out = append(out, q)
 		}
@@ -270,7 +285,8 @@ func (g *CutGuard) MovedFrom(file core.FileID, e core.Extent, v core.Version) []
 	return out
 }
 
-// ForgetMoved drops the recorded placement p of file: a loss record names it
+// ForgetMoved drops the recorded placement p of file, from whichever set holds
+// it: a loss record names it
 // durably, it is still where the piece sits and the drop cutting there names
 // it itself, or the segment holding it has left the set and nothing of it
 // can serve again.
@@ -282,6 +298,7 @@ func (g *CutGuard) ForgetMoved(file core.FileID, p index.Piece) {
 	defer g.mu.Unlock()
 	k := pieceKey{file, p.Version}
 	g.moved[k] = slices.DeleteFunc(g.moved[k], func(q index.Piece) bool { return q == p })
+	g.unwithdrawn[k] = slices.DeleteFunc(g.unwithdrawn[k], func(q index.Piece) bool { return q == p })
 }
 
 func piecesOverlap(aOff, aLen, bOff, bLen int64) bool {

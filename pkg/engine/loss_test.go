@@ -50,8 +50,8 @@ func TestTheLossSequence(t *testing.T) {
 // A superseded loss reports no write lost (RFC 8 §5.1): its event, over a
 // pending write's own version and extent, raises no file's loss sequence and
 // marks nothing of the write lost, so the write commits charged and reads
-// back. The journal publishes one for a repack copy it withdraws while the
-// write's own record still serves it.
+// back, whether the event says its record was synced or not, live or found
+// at open.
 func TestASupersededLossRaisesNothingAndLosesNoPendingWrite(t *testing.T) {
 	u := newUnit(t)
 	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
@@ -60,8 +60,10 @@ func TestASupersededLossRaisesNothingAndLosesNoPendingWrite(t *testing.T) {
 	v := u.j.NextVersion()
 	u.write(t, f, 0, []byte("kept"))
 	for _, atOpen := range []bool{false, true} {
-		u.j.Report(journal.LossEvent{File: journal.NewFileID(f), Extent: journal.Extent{Len: n}, Version: v,
-			Reason: journal.LossSuperseded, Synced: true, AtOpen: atOpen})
+		for _, synced := range []bool{false, true} {
+			u.j.Report(journal.LossEvent{File: journal.NewFileID(f), Extent: journal.Extent{Len: n}, Version: v,
+				Reason: journal.LossSuperseded, Synced: synced, AtOpen: atOpen})
+		}
 	}
 	if s := u.e.LossSeq(u.share.ID, f); s != 0 {
 		t.Errorf("f's loss sequence after a superseded loss of its pending write is %d, want 0", s)

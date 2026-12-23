@@ -214,8 +214,7 @@ func undid(err error) bool {
 }
 
 // drain applies the loss events the journal reported since the last drain,
-// read by their sequence numbers, skipping offloaded, stale and superseded
-// ones: each corrupt or failed-window loss of an
+// read by their sequence numbers: each corrupt or failed-window loss of an
 // unoffloaded write raises its file's sequence, a gap in the ring raises
 // every file's, a loss that drops its write (see drops) drops its pending
 // write, calling its Done and charging nothing, any other corrupt loss of a
@@ -275,10 +274,11 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 		windowFailed = windowFailed || (ev.Reason == journal.LossFailedWindow && !ev.AtOpen)
 		// decision: a superseded loss is skipped as a stale one is (RFC 8
 		// §5.1: the reconcile raises superseded content, the drain does
-		// not). It reports no write lost: the reconcile's drop of content
-		// metadata already holds newer, or a repack copy the journal
-		// withdrew while the write's own record still serves it, whose
-		// version and extent are a pending write's own. Overturned by a
+		// not). It reports no write lost: metadata already holds newer
+		// content over it, and a pending write at its version and extent
+		// still serves from its own record. The journal publishes no event
+		// for a repack copy it withdraws, though one over a pending write's
+		// own version and extent would be skipped here too. Overturned by a
 		// superseded loss that ever drops content nothing else holds.
 		if ev.Offloaded || ev.Reason == journal.LossStale || ev.Reason == journal.LossSuperseded {
 			continue

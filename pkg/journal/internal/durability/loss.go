@@ -303,6 +303,9 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// reader that sees the event sees its raise. A corrupt drop is the
 	// exception: Corrupt raised and counted before this call (see the decision
 	// in dropCorrupt), and only the event is published here.
+	// A withdrawal counts nothing and publishes no event: it reports no
+	// loss, and a unit of many copies would otherwise wrap the ring.
+	withdrawal := core.Withdrawal(l.Reason, l.Synced)
 	d.lmu.Lock()
 	if (l.Reason == core.LossCorrupt || l.Reason == core.LossAcknowledged) && !l.Offloaded && !l.Raised {
 		d.dir.raise()
@@ -315,11 +318,11 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		d.corruptRepairable++
 	case l.Reason == core.LossStale:
 		d.stale++
-	case l.Reason == core.LossSuperseded:
+	case l.Reason == core.LossSuperseded && !withdrawal:
 		d.superseded++
 	}
 	ev := core.LossEvent{}
-	if l.Reported {
+	if l.Reported || withdrawal {
 		// The failure was already published when the caller first told it:
 		// the open's own leg for a record a read-only journal failed, whose
 		// window reported it then and whose record this call now appends.
@@ -341,7 +344,7 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 		})
 	}
 	d.lmu.Unlock()
-	if !l.Reported {
+	if !l.Reported && !withdrawal {
 		// The claim this call took or kept records the event its loss
 		// published — the number the push assigned it — so the reader's
 		// reach retires the claim on its own loss alone. A reported loss
@@ -614,6 +617,9 @@ func (d *Durability) EndDeferral(seg core.SegmentID, l Loss) bool {
 // did leaves the piece to a later open, which reports the loss found at
 // open again. The event's Synced is kept as the caller set it.
 func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
+	if core.Withdrawal(ev.Reason, ev.Synced) {
+		return // a withdrawal found at open reports nothing, as its Lose did not
+	}
 	if !d.dir.takePiece(d, dropped, ev.Extent) {
 		return
 	}
@@ -634,8 +640,8 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 // published in no index, so without the record the next open rebuilds it and
 // serves it, even over a drop of the record it copied. The record is
 // superseded, over the copy's extent: it raises no generation, leaves no
-// marker and reports no write lost, for the copied record still holds the
-// bytes. It runs even when ctx is done, since an abandoned unit is often a
+// marker, counts nothing and publishes no event (core.Withdrawal), for the
+// copied record still holds the bytes. It runs even when ctx is done, since an abandoned unit is often a
 // cancelled one: only the layer's own refusals stop it. A refused withdrawal
 // hands the copy's piece back, so a later loss naming the copy appends its
 // record.
@@ -643,8 +649,9 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 // decision: the record says the copy was dropped unsynced, whether or not its
 // sync completed, because that is the rule the withdrawal needs: an open
 // withholds the named record whole, by its sequence number, and cuts nothing
-// else, and the record stays live while any registration of the file carries
-// that number. A synced superseded loss would instead cut the copy's extent
+// else, and the record stays live while a range of the copy's file below its
+// numbers stands in another segment — the copy's own, which the caller notes
+// before it withdraws. A synced superseded loss would instead cut the copy's extent
 // after the open fed it, and the copy — the same version as its source under
 // a higher number — had already displaced its source there, so the cut would
 // leave a hole where the source still serves. The copy was never published,

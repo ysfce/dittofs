@@ -404,5 +404,11 @@ func (c *Core) SetAfterCopies(f func(core.SegmentID)) { c.repack.SetAfterCopies(
 // installed as SetAfterCopies is.
 //
 // decision: an exported setter with no production caller, for the reason
-// SetAfterCopies gives. Overturned when that row moves into this package.
+// SetAfterCopies gives, and a seam that answers an error rather than a fault
+// wrapper around the storage: past its deferred loss records a unit abandons
+// only when its waits fail, and a failed sync or append there turns the
+// journal read-only, where the withdrawal is refused and the run takes the
+// refused-withdrawal path instead of the deferred one. Overturned when a
+// storage fault can reach that point with the journal still writable, or
+// when the row moves into this package.
 func (c *Core) SetAfterCarry(f func(core.SegmentID) error) { c.repack.SetAfterCarry(f) }
