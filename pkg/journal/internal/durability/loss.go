@@ -71,6 +71,12 @@ type Loss struct {
 	// Lose holds, to append the record that one never synced.
 	Reported bool
 
+	// Withdrawal says the loss withdraws a repack copy an abandoned unit
+	// left on disk (WithdrawCopy): superseded with the synced bit clear,
+	// it counts nothing and publishes no event, and the open that finds
+	// its record publishes none either (core.Withdrawal).
+	Withdrawal bool
+
 	// Deferred appends no record: the copy that retires the dropped
 	// record's segment writes it.
 	Deferred bool
@@ -305,7 +311,7 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// in dropCorrupt), and only the event is published here.
 	// A withdrawal counts nothing and publishes no event: it reports no
 	// loss, and a unit of many copies would otherwise wrap the ring.
-	withdrawal := core.Withdrawal(l.Reason, l.Synced)
+	withdrawal := l.Withdrawal
 	d.lmu.Lock()
 	if (l.Reason == core.LossCorrupt || l.Reason == core.LossAcknowledged) && !l.Offloaded && !l.Raised {
 		d.dir.raise()
@@ -660,7 +666,7 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 func (d *Durability) WithdrawCopy(ctx context.Context, tag core.ShareTag, file core.FileID, ext core.Extent, v core.Version, seq core.Seq) error {
 	_, err := d.Lose(context.WithoutCancel(ctx), Loss{
 		Share: tag, File: file, Extent: ext, Version: v, Seq: seq,
-		Reason: core.LossSuperseded,
+		Reason: core.LossSuperseded, Withdrawal: true,
 	})
 	if err != nil {
 		// A refused superseded loss keeps its piece taken, and a later

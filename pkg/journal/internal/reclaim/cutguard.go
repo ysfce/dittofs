@@ -249,12 +249,13 @@ func addLocked(set map[pieceKey][]index.Piece, file core.FileID, p index.Piece) 
 }
 
 // noteUnwithdrawn records p, a copy an abandoned unit could not withdraw on
-// disk, whether or not a drop wants its piece yet: the copy sits at its
+// disk or kept for a deferred loss's kept part, whether or not a drop wants
+// its piece yet: the copy sits at its
 // source's version in no index, so a later drop of the piece reads no
 // placement of it, and only this record makes the drop name it — with a loss
 // record of its own, synced, before the drop answers, and failing the drop
-// while it cannot. The entry leaves as any other: once a loss record names
-// the copy, or its segment leaves the set.
+// while it cannot. The entry leaves once a loss record names the copy, or
+// its segment leaves the set.
 func (g *CutGuard) noteUnwithdrawn(file core.FileID, p index.Piece) {
 	if g == nil {
 		return

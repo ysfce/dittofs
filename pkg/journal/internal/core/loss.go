@@ -67,15 +67,16 @@ const (
 	LossAcknowledged
 )
 
-// Withdrawal reports whether a loss of reason r with synced bit synced is the
-// withdrawal of a repack copy an abandoned unit left on disk: superseded with
-// the synced bit clear, a pair no other loss carries. A withdrawal drops the
-// named copy whole at open and publishes no loss event, for it reports
-// nothing lost: the copy's source still holds the bytes.
+// Withdrawal reports whether a loss record of reason r with synced bit synced,
+// found at open, is the withdrawal of a repack copy an abandoned unit left on
+// disk: superseded with the synced bit clear, a pair no other record the
+// journal writes carries, for the reconcile's drop always sets the bit. A
+// withdrawal drops the named copy whole at open and publishes no loss event,
+// for it reports nothing lost: the copy's source still holds the bytes.
 //
-// decision: the pair is the withdrawal's mark rather than a reason of its
-// own, which would change the loss record's format. Overturned by any other
-// loss that ever needs a superseded reason with the synced bit clear.
+// decision: the pair is the withdrawal's mark on disk rather than a reason of
+// its own, which would change the loss record's format. Overturned by any
+// other writer of a superseded record with the synced bit clear.
 func Withdrawal(r LossReason, synced bool) bool { return r == LossSuperseded && !synced }
 
 // OwedReason is why the metadata reconcile is owed (RFC 1 section 3.7): the
