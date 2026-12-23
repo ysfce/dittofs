@@ -678,10 +678,21 @@ func (d *Durability) WithdrawCopy(ctx context.Context, tag core.ShareTag, file c
 // no-op and append nothing, so the copy would serve again at the next open.
 // The retry publishes the loss's event a second time, which costs nothing:
 // a superseded event reports no write lost, and the engine's drain skips it.
+//
+// Only a piece this call took goes back: a piece an earlier loss already
+// holds stays with it, so a call refused before its take — a done context,
+// say — never frees another loss's claim for a second record.
+//
+// ponytail: whether this call took the piece is read before the call, so a
+// concurrent Lose of the same piece between the two reads would have its
+// claim handed back. Answer the take from Lose itself if two callers ever
+// name one copy's piece at once; today the cut guard serializes them.
 func (d *Durability) NameCopy(ctx context.Context, l Loss) error {
+	k := piece{l.Seq, l.Extent}
+	heldBefore := d.dir.holds(k)
 	_, err := d.Lose(ctx, l)
-	if err != nil {
-		d.dir.release(piece{l.Seq, l.Extent})
+	if err != nil && !heldBefore {
+		d.dir.release(k)
 	}
 	return err
 }

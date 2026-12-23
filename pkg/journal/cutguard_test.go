@@ -941,7 +941,11 @@ func TestADropOfAKeptPartNamesTheCopyAnAbandonedUnitKept(t *testing.T) {
 func TestAWithdrawalPublishesNoLossEvent(t *testing.T) {
 	p := plantAbandonRow(t)
 	j, _ := p.open(t)
+	before := j.Stats().Counters.SupersededExtents
 	_ = abandonRepackOfSegmentOne(t, j, nil)
+	if after := j.Stats().Counters.SupersededExtents; after != before {
+		t.Fatalf("SupersededExtents after an abandoned unit = %d, want %d: a withdrawal counts nothing", after, before)
+	}
 	for _, ev := range j.Losses() {
 		if ev.Reason == LossSuperseded {
 			t.Fatalf("the loss ring after an abandoned unit holds %+v, want no event for its withdrawals", ev)
@@ -1058,31 +1062,100 @@ func TestACrashAtAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
 	}
 }
 
-// A drop whose naming of a kept copy is refused once, then retried to its
-// end, appends the naming on the retry: after a restart the dropped [0,8)
-// never reads the kept copy's bytes.
-func TestARetriedDropNamesAKeptCopyItsRefusedTryLeftUnnamed(t *testing.T) {
-	p, j, h := keptCopyAbandon(t)
-	open, ok := j.core.Streams().Stream(j.core.Durability().StreamIndex(fileOf(1))).OpenSegment()
-	if !ok {
-		t.Fatal("the stream of file 1 holds no open segment")
-	}
-	// The naming is the drop's first append: the deferred loss after it
-	// appends nothing until its unit runs.
-	if err := p.fixture.seam.Schedule(kit.Failing(kit.OpWrite, format.SegmentName(open), 1, syscall.ENOSPC)); err != nil {
-		t.Fatalf("schedule the refused write: %v", err)
-	}
-	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); !errors.Is(err, syscall.ENOSPC) {
-		t.Fatalf("the drop of [0,8) with its naming's write refused = %v, want the refused write", err)
-	}
-	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); err != nil {
-		t.Fatalf("the retried drop of [0,8): %v", err)
-	}
+// A repack that retires the kept copy's segment leaves the kept [0,16)
+// readable after a restart: the deferred loss still withholds E whole.
+func TestAKeptCopyOutlivesARepackOfItsSegment(t *testing.T) {
+	p, j, _ := keptCopyAbandon(t)
+	repackUntilRetired(t, p, j, sealOpenOf(t, j, fileOf(1)))
 	if err := j.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	_, h2 := p.open(t)
-	if got, missing := readBytes(t, h2, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x55}) {
-		t.Fatalf("after the restart the dropped [0,8) read %x missing %v, want never the kept copy's bytes", got, missing)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+		t.Fatalf("after the restart the kept [0,16) read %x missing %v, want E's bytes", got, missing)
+	}
+}
+
+// A withdrawal the device refuses leaves E's copy owed to the next drop. A
+// drop of E's [16,48) names the copy and reports only what it dropped: the
+// kept [0,16) is no loss in Since or in the ring, before or after a restart,
+// and still reads E's bytes.
+func TestADropOfPartOfAnUnwithdrawnCopyReportsOnlyThatPart(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	held := make(chan struct{})
+	resume := make(chan struct{})
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 2 {
+			close(held)
+			<-resume
+		}
+	})
+	rctx, rcancel := context.WithCancel(t.Context())
+	defer rcancel()
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(rctx, 1<<30, RepackScope{Segments: []SegmentID{2}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 2 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 2 never held its copies")
+	}
+	// The withdrawal of E's copy appends on file 1's stream: its one write
+	// there fails, and the unit abandons on the cancelled carry.
+	open, ok := j.core.Streams().Stream(j.core.Durability().StreamIndex(fileOf(1))).OpenSegment()
+	if !ok {
+		t.Fatal("file 1's stream holds no open segment while the unit holds its copies")
+	}
+	if err := p.fixture.seam.Schedule(kit.Failing(kit.OpWrite, format.SegmentName(open), 1, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	rcancel()
+	close(resume)
+	err := <-repacked
+	j.core.SetAfterCopies(nil)
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Repack = %v, want the refused withdrawal among its errors", err)
+	}
+	if pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); err != nil || len(pending) != 0 {
+		t.Fatalf("DropSuperseded of [16,48) = %v, %v; want it done", pending, err)
+	}
+	assertOnlyTheDroppedPartLost(t, j, h, "before the restart")
+	j2, h2 := restartAckPlant(t, p, j)
+	assertOnlyTheDroppedPartLost(t, j2, h2, "after the restart")
+}
+
+// assertOnlyTheDroppedPartLost fails if Since or the loss ring reports a loss
+// over file 1's kept [0,16), if the kept part reads anything but E's bytes, or
+// if the dropped [16,48) reads E's bytes.
+func assertOnlyTheDroppedPartLost(t *testing.T, j *Journal, h *Handle, when string) {
+	t.Helper()
+	kept := Extent{Off: 0, Len: 16}
+	over := func(e Extent) bool { return e.Off < kept.Off+kept.Len && kept.Off < e.Off+e.Len }
+	for c, err := range h.Since(t.Context(), fileOf(1), Version{}) {
+		if err != nil {
+			t.Fatalf("%s: Since: %v", when, err)
+		}
+		if c.Kind == ChangeLoss && over(c.Extent) {
+			t.Errorf("%s: Since yields a loss over %v, want none over the kept [0,16): the drop covered [16,48)", when, c.Extent)
+		}
+	}
+	for _, ev := range j.Losses() {
+		if ev.File == fileOf(1) && ev.Reason == LossAcknowledged && over(ev.Extent) {
+			t.Errorf("%s: the ring holds an acknowledged loss over %v, want none over the kept [0,16)", when, ev.Extent)
+		}
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+		t.Errorf("%s: the kept [0,16) read %x missing %v, want E's bytes", when, got, missing)
+	}
+	if got, _ := readBytes(t, h, fileOf(1), 16, 32); bytes.Contains(got, []byte{0x55}) {
+		t.Errorf("%s: the dropped [16,48) read %x, want never E's bytes", when, got)
 	}
 }

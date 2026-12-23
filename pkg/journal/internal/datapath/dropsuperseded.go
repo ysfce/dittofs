@@ -342,10 +342,6 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 				release()
 				return nil, func() {}, err
 			}
-			if err := c.withholdKept(ctx, id, p); err != nil {
-				release()
-				return nil, func() {}, err
-			}
 		}
 		if len(pieces) > 0 && c.cutHeld != nil {
 			c.cutHeld()
@@ -369,46 +365,8 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 		if err := c.withholdMoved(ctx, id, p, c.heldAs(id, p), false); err != nil {
 			return nil, func() {}, err
 		}
-		if err := c.withholdKept(ctx, id, p); err != nil {
-			return nil, func() {}, err
-		}
 	}
 	return nil, func() {}, nil
-}
-
-// withholdKept names, for each copy an abandoned unit kept for a deferred
-// loss's kept part (reclaim.CutGuard.KeptFrom) overlapping the dropped piece
-// p, the copy over its overlap with p alone, by a synced superseded loss
-// record naming the copy's sequence number: the next open cuts the copy over
-// that overlap and serves the rest of it, the one record of the kept part
-// there. A refused record hands its piece back (NameCopy), so the drop's
-// retry appends it. A copy whose segment has left the set leaves the guard
-// instead.
-// The entry otherwise stays, for a later drop over another part of the copy.
-//
-// ponytail: an entry lives until its segment leaves the set, however much of
-// it drops have named. Narrow it as drops name it when abandons that keep
-// copies show up often enough to grow the guard.
-func (c *Core) withholdKept(ctx context.Context, id core.FileID, p index.Piece) error {
-	owner, _ := c.index.Owner(id)
-	for _, q := range c.cutGuard.KeptFrom(id, p.Extent, p.Version) {
-		if _, err := c.set.State(q.Record.Segment); err != nil {
-			c.cutGuard.ForgetMoved(id, q)
-			continue
-		}
-		off := max(p.Extent.Off, q.Extent.Off)
-		end := min(p.Extent.Off+p.Extent.Len, q.Extent.Off+q.Extent.Len)
-		tag := q.Tag
-		if tag == 0 {
-			tag = owner
-		}
-		named := q
-		named.Extent = core.Extent{Off: off, Len: end - off}
-		if err := c.dur.NameCopy(ctx, supersededLoss(id, tag, index.Retained{Piece: named})); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // sortExtents orders es by offset, for an answer that reads the same whatever

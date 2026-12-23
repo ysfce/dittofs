@@ -683,7 +683,7 @@ func (p *Pass) abandon(ctx context.Context, seg core.SegmentID, copies []Copied,
 			errs = append(errs, fmt.Errorf("reclaim: noting the copy %d of file %v: %w", cp.Seq, cp.File, nerr))
 		}
 		if keepsDeferredPart(cp, deferred) {
-			p.cop.guard.noteKept(cp.File, unwithdrawnPiece(cp))
+			p.publishKept(cp)
 			continue
 		}
 		if werr := p.wait.WithdrawCopy(ctx, cp.Tag, cp.File, cp.Extent, cp.Version, cp.Seq); werr != nil {
@@ -707,22 +707,13 @@ func (p *Pass) abandon(ctx context.Context, seg core.SegmentID, copies []Copied,
 // part there, and withdrawing it would leave the kept part reading from
 // nowhere.
 //
-// decision: such a copy stays on disk unwithdrawn, whether or not its
-// deferred loss record became durable — appended, it may be — and the whole
-// copy is kept, the pieces of any other source record it coalesced with the
-// kept part included. It is recorded in the cut guard as kept (KeptFrom):
-// a drop in this process over any of its extent names it, before the drop
-// answers, by a synced superseded loss record over only the part the drop
-// covers, which the next open cuts from the copy over that extent alone.
-//
-// decision: the copy is named only over the drop's own extent, whenever the
-// drop names it — before its own unit runs, and whether the drop then
-// answers, fails or is cut off by a crash — so no kept byte outside what a
-// drop covers is ever named lost. The record also cuts content below the
-// copy's version over that extent, which the drop takes anyway. Overturned by
-// a drop path that names a kept copy through the whole-copy ledger
-// (MovedFrom), or by a unit that, once a deferred loss record is placed,
-// finishes the repoint of its kept parts instead of abandoning.
+// decision: such a copy is published instead of withdrawn (publishKept),
+// whether or not its deferred loss record became durable — appended, it may
+// be — and the whole copy is published, the pieces of any other source record
+// it coalesced with the kept part included: every source piece it covers is
+// still live in the index, so publishing it serves the same bytes from the
+// copy. Overturned by a unit that, once a deferred loss record is placed,
+// finishes its whole repoint instead of abandoning.
 func keepsDeferredPart(cp Copied, deferred []DeferredCopy) bool {
 	for _, dc := range deferred {
 		if dc.Loss.File != cp.File {
@@ -743,6 +734,28 @@ func keepsDeferredPart(cp Copied, deferred []DeferredCopy) bool {
 func unwithdrawnPiece(cp Copied) index.Piece {
 	off := len(cp.Sources) > 0 && !slices.ContainsFunc(cp.Sources, func(sc index.Piece) bool { return !sc.Offloaded })
 	return index.Piece{Extent: cp.Extent, Record: cp.To, Version: cp.Version, Seq: cp.Seq, Tag: cp.Tag, Offloaded: off}
+}
+
+// publishKept repoints the source pieces cp covers to cp, as the unit's
+// repoint would have: the copy is durable — a unit abandons past its carry
+// only after its copies' wait — and from here the index holds it like any
+// record, so a read serves the kept part from it, a drop names it over what
+// the drop covers, and a repack of its segment carries it forward. Its
+// sources go into the cut guard's ledger first, as the repoint's do, for a
+// drop that read their placements before the move.
+func (p *Pass) publishKept(cp Copied) {
+	var moves []index.RepointMove
+	for _, sc := range cp.Sources {
+		p.cop.guard.noteMoved(cp.File, sc)
+		if slices.ContainsFunc(moves, func(m index.RepointMove) bool { return m.From == sc.Record }) {
+			continue
+		}
+		moves = append(moves, index.RepointMove{Window: cp.Extent, From: sc.Record, To: cp.To, Seq: cp.Seq})
+	}
+	_, hd := p.ix.RepointFile(cp.File, moves)
+	if p.acct != nil {
+		p.acct(hd)
+	}
 }
 
 // SetAfterCopies installs f, run as a unit holds its copies durable and has
