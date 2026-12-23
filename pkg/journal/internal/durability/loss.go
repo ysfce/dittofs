@@ -628,6 +628,34 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 	d.dir.setClaimEvent(piece{dropped, ev.Extent}, d, published.SeqNum)
 }
 
+// WithdrawCopy appends and syncs the loss record that withdraws a repack copy
+// its unit abandoned: the copy is on disk, or may yet land there, at the
+// version of the record it copied, under its own sequence number seq, and is
+// published in no index, so without the record the next open rebuilds it and
+// serves it, even over a drop of the record it copied. The record is
+// superseded, over the copy's extent: it raises no generation, leaves no
+// marker and reports no write lost, for the copied record still holds the
+// bytes. It runs even when ctx is done, since an abandoned unit is often a
+// cancelled one: only the layer's own refusals stop it.
+//
+// decision: the record says the copy was dropped unsynced, whether or not its
+// sync completed, because that is the rule the withdrawal needs: an open
+// withholds the named record whole, by its sequence number, and cuts nothing
+// else, and the record stays live while any registration of the file carries
+// that number. A synced superseded loss would instead cut the copy's extent
+// after the open fed it, and the copy — the same version as its source under
+// a higher number — had already displaced its source there, so the cut would
+// leave a hole where the source still serves. The copy was never published,
+// so no reader was ever told it held anything. Overturned by an open that
+// withholds a synced superseded loss's named record before it feeds it.
+func (d *Durability) WithdrawCopy(ctx context.Context, tag core.ShareTag, file core.FileID, ext core.Extent, v core.Version, seq core.Seq) error {
+	_, err := d.Lose(context.WithoutCancel(ctx), Loss{
+		Share: tag, File: file, Extent: ext, Version: v, Seq: seq,
+		Reason: core.LossSuperseded,
+	})
+	return err
+}
+
 // RecordSuperseded appends and syncs the superseded loss record of a piece an
 // earlier, refused Lose left unrecorded: the reconcile's first step, the only
 // writer the piece is left to (RFC 1 section 3.3 — "the unrecorded piece is

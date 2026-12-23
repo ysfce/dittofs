@@ -557,18 +557,12 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 	}
 }
 
-// A repack unit that abandons its copy before any acknowledgement runs
-// leaves the copy durable on disk at W0's version under its own sequence
-// number. An acknowledgement that runs after it, with no wait at all, drops
-// W0, and a restart then reads the truncated range missing: the abandoned
-// copy is withdrawn on disk, not only left out of the index.
-func TestAcknowledgeAfterAnAbandonedRepackUnitServesNoCopyAfterARestart(t *testing.T) {
-	w0 := rawRecordWrite(200, 3, 16, 0x11)
-	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
-	p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
-		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
-	j, h := p.open(t)
-
+// abandonRepackOfSegmentOne runs a repack of segment 1 whose unit holds its
+// copies durable, runs whileHeld, and then meets a cancelled context at its
+// carry, so it abandons: its copies of W0 and of file 2's record stay on disk,
+// published in no index.
+func abandonRepackOfSegmentOne(t *testing.T, j *Journal, whileHeld func()) {
+	t.Helper()
 	held := make(chan struct{})   // the repack holds its copies, nothing carried yet
 	resume := make(chan struct{}) // the repack may go on
 	j.core.SetAfterCopies(func(seg core.SegmentID) {
@@ -594,16 +588,164 @@ func TestAcknowledgeAfterAnAbandonedRepackUnitServesNoCopyAfterARestart(t *testi
 	case <-time.After(time.Minute): // backstop only
 		t.Fatal("the repack of segment 1 never held its copies")
 	}
+	if whileHeld != nil {
+		whileHeld()
+	}
 	rcancel() // the unit's carry meets the cancelled context and abandons
 	close(resume)
 	if err := <-repacked; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Repack = %v, want the cancelled context: the unit abandons", err)
 	}
+}
+
+// restartAckPlant crashes the planted journal's storage, closes j, and opens
+// the journal again over what the crash kept, the unreadable range still
+// failing.
+func restartAckPlant(t *testing.T, p *ackPlant, j *Journal) (*Journal, *Handle) {
+	t.Helper()
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	return p.open(t)
+}
+
+// assertFileTwoServed checks that a restart after an abandoned unit, with no
+// drop yet, serves file 2 from its own record: the withdrawal of its copy
+// withholds the copy alone. File 1 stays unreadable until the drop.
+func assertFileTwoServed(t *testing.T, h *Handle) {
+	t.Helper()
+	if got, missing := readBytes(t, h, fileOf(2), 0, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x44}, 8)) {
+		t.Fatalf("file 2, its copy withdrawn, read %x missing %v, want its own bytes", got, missing)
+	}
+}
+
+func plantAbandonRow(t *testing.T) *ackPlant {
+	t.Helper()
+	w0 := rawRecordWrite(200, 3, 16, 0x11)
+	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	return plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+}
+
+// A repack unit that abandons its copy before any acknowledgement runs
+// leaves the copy durable on disk at W0's version under its own sequence
+// number. An acknowledgement that runs after it, with no wait at all, drops
+// W0, and a restart then reads the truncated range missing: the abandoned
+// copy is withdrawn on disk, not only left out of the index.
+func TestAcknowledgeAfterAnAbandonedRepackUnitServesNoCopyAfterARestart(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, h := p.open(t)
+	abandonRepackOfSegmentOne(t, j, nil)
 	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
 		t.Fatalf("Acknowledge: %v", err)
 	}
 	if got, missing := readBytes(t, h, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x11}) || len(missing) != 1 {
 		t.Fatalf("the truncated range read %x missing %v, want it missing: W0's [0,16) dropped", got, missing)
+	}
+	assertNeitherServesW0(t, p, j)
+}
+
+// A crash once the abandoned unit's withdrawal is durable, before any drop:
+// the restart serves file 2 from its own record, and an
+// acknowledgement there drops W0 for good.
+func TestAnAbandonedRepackUnitsWithdrawalSurvivesACrashBeforeTheDrop(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	abandonRepackOfSegmentOne(t, j, nil)
+	j, h := restartAckPlant(t, p, j)
+	assertFileTwoServed(t, h)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge after the restart: %v", err)
+	}
+	assertNeitherServesW0(t, p, j)
+}
+
+// A crash between the unit's durable copies and their withdrawal, with an
+// acknowledgement waiting on the unit and not yet answered: the restart finds
+// the copies on disk and nothing naming them, and the acknowledgement run
+// again there still drops W0 from every placement.
+func TestACrashBetweenAnAbandonedUnitsCopiesAndTheirWithdrawal(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	waiting := make(chan struct{}, 1)
+	j.core.SetCutHooks(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}, nil, nil)
+	acked := make(chan error, 1)
+	abandonRepackOfSegmentOne(t, j, func() {
+		go func() {
+			_, err := j.Acknowledge(t.Context(), segmentTwo)
+			acked <- err
+		}()
+		select {
+		case <-waiting:
+		case err := <-acked:
+			t.Fatalf("the acknowledgement returned (%v) without waiting on the repack's copy", err)
+		case <-time.After(time.Minute): // backstop only
+			t.Fatal("the acknowledgement never waited on the repack's copy")
+		}
+		if err := p.fixture.seam.Crash(); err != nil {
+			t.Fatalf("crash: %v", err)
+		}
+	})
+	// The answer came over storage the crash already detached, so whatever it
+	// says, nothing durable stands behind it: the restart decides.
+	if err := <-acked; err != nil {
+		t.Logf("the acknowledgement over the crashed storage answered %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	j, h := p.open(t)
+	assertFileTwoServed(t, h)
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge after the restart: %v", err)
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x11}) || len(missing) != 1 {
+		t.Fatalf("the truncated range read %x missing %v, want it missing: W0's [0,16) dropped", got, missing)
+	}
+	assertNeitherServesW0(t, p, j)
+}
+
+// AcknowledgeUnreadable, run offline after a process whose repack unit
+// abandoned its copies, drops W0, and no later open serves it from the copy.
+func TestAcknowledgeUnreadableAfterAnAbandonedRepackUnit(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	abandonRepackOfSegmentOne(t, j, nil)
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := AcknowledgeUnreadable(t.Context(), p.fixture.dir, p.fixture.id, nil, segmentTwo, p.opts(nil)...); err != nil {
+		t.Fatalf("AcknowledgeUnreadable: %v", err)
+	}
+	j, _ = p.open(t)
+	assertNeitherServesW0(t, p, j)
+}
+
+// An acknowledgement a resume runs at the next open, before any share
+// attaches, after a process whose repack unit abandoned its copies: it drops
+// W0, and no later open serves it from the copy.
+func TestAResumedAcknowledgementAfterAnAbandonedRepackUnit(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	abandonRepackOfSegmentOne(t, j, nil)
+	if err := p.fixture.seam.Crash(); err != nil {
+		t.Fatalf("crash: %v", err)
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, p.opts(nil)...)
+	if err != nil {
+		t.Fatalf("open the planted journal: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("the resumed Acknowledge, no share attached: %v", err)
 	}
 	assertNeitherServesW0(t, p, j)
 }
