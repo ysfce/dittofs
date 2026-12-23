@@ -742,7 +742,22 @@ func unwithdrawnPiece(cp Copied) index.Piece {
 // record, so a read serves the kept part from it, a drop names it over what
 // the drop covers, and a repack of its segment carries it forward. Its
 // sources go into the cut guard's ledger first, as the repoint's do, for a
-// drop that read their placements before the move.
+// drop that read their placements before the move. The ledger then holds
+// these sources as it holds a repoint's, so the drop that later reads them
+// names them through the same path a repoint's displaced sources take.
+//
+// decision: this publishes before the unit's carried and deferred records
+// are proven durable, against the unit's own rule that every place it wrote
+// is waited for before one index entry moves. The rule guards an entry that
+// names a record not yet on disk; here the copy itself is durable and holds
+// the same bytes as the pieces it takes over, so a read serves nothing new.
+// The record whose durability is open is the deferred loss that withholds
+// the source, and nothing answers an operation over the copy before that
+// loss is durable: it was appended earlier on the file's stream, so any loss
+// record that answers such an operation syncs the stream past it, and the
+// failures that abandon after the carry turn the journal read-only.
+// Overturned by an operation over the copy that answers without a sync of
+// the copy's file's stream.
 func (p *Pass) publishKept(cp Copied) {
 	var moves []index.RepointMove
 	for _, sc := range cp.Sources {

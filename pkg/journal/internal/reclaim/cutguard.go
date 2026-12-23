@@ -58,13 +58,16 @@ type CutGuard struct {
 	// either set that needs an exit the other must not take.
 	//
 	// decision: an entry leaves only when a drop of the same file and
-	// version finds it — named whole, or its segment gone from the set —
-	// so an entry no drop reaches stays as long as the journal is open.
-	// The ceiling is one entry per refused withdrawal, a refusal being a
-	// read-only journal, a spent headroom or a closed stream, each rare and
-	// the first ending the journal's writes. Overturned by refusals common
-	// enough to grow the guard: then the retirement of a segment forgets
-	// its entries.
+	// version names it over the whole of it, or finds its segment gone
+	// from the set while the drop covers the whole of it: the drop forgets
+	// the piece MovedFrom answered, clipped to the drop's extent, and the
+	// forget matches the entry only when the clip is the entry itself. So
+	// an entry only partial drops reach, or no drop reaches, stays as long
+	// as the journal is open. The ceiling is one entry per refused
+	// withdrawal, a refusal being a read-only journal, a spent headroom or
+	// a closed stream, each rare and the first ending the journal's
+	// writes. Overturned by refusals common enough to grow the guard: then
+	// the retirement of a segment forgets its entries.
 	unwithdrawn map[pieceKey][]index.Piece
 }
 
@@ -262,9 +265,9 @@ func addLocked(set map[pieceKey][]index.Piece, file core.FileID, p index.Piece) 
 // source's version in no index, so a later drop of the piece reads no
 // placement of it, and only this record makes the drop name it — with a loss
 // record of its own, synced, before the drop answers, and failing the drop
-// while it cannot. The entry leaves only when a drop finds it named whole
-// or its segment gone from the set, so without a drop it stays as long as
-// the journal is open (see the unwithdrawn field).
+// while it cannot. The entry leaves only when a drop covering the whole of
+// it names it or finds its segment gone from the set, so otherwise it stays
+// as long as the journal is open (see the unwithdrawn field).
 func (g *CutGuard) noteUnwithdrawn(file core.FileID, p index.Piece) {
 	if g == nil {
 		return
