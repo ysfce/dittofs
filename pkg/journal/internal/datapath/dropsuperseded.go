@@ -381,7 +381,9 @@ func (c *Core) holdSegment(ctx context.Context, id core.FileID, seg core.Segment
 // p, the copy over its overlap with p alone, by a synced superseded loss
 // record naming the copy's sequence number: the next open cuts the copy over
 // that overlap and serves the rest of it, the one record of the kept part
-// there. A copy whose segment has left the set leaves the guard instead.
+// there. A refused record hands its piece back (NameCopy), so the drop's
+// retry appends it. A copy whose segment has left the set leaves the guard
+// instead.
 // The entry otherwise stays, for a later drop over another part of the copy.
 //
 // ponytail: an entry lives until its segment leaves the set, however much of
@@ -402,7 +404,7 @@ func (c *Core) withholdKept(ctx context.Context, id core.FileID, p index.Piece) 
 		}
 		named := q
 		named.Extent = core.Extent{Off: off, Len: end - off}
-		if _, err := c.dur.Lose(ctx, supersededLoss(id, tag, index.Retained{Piece: named})); err != nil {
+		if err := c.dur.NameCopy(ctx, supersededLoss(id, tag, index.Retained{Piece: named})); err != nil {
 			return err
 		}
 	}

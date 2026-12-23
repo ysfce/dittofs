@@ -664,16 +664,24 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 // so no reader was ever told it held anything. Overturned by an open that
 // withholds a synced superseded loss's named record before it feeds it.
 func (d *Durability) WithdrawCopy(ctx context.Context, tag core.ShareTag, file core.FileID, ext core.Extent, v core.Version, seq core.Seq) error {
-	_, err := d.Lose(context.WithoutCancel(ctx), Loss{
+	return d.NameCopy(context.WithoutCancel(ctx), Loss{
 		Share: tag, File: file, Extent: ext, Version: v, Seq: seq,
 		Reason: core.LossSuperseded, Withdrawal: true,
 	})
+}
+
+// NameCopy appends and syncs l, a superseded loss naming a repack copy an
+// abandoned unit left on disk, and hands its piece back if the record is
+// refused. A refused superseded loss otherwise keeps its piece taken
+// (Lose), and the record the caller then owes — a drop's retry, or a later
+// drop naming the copy — would be answered as the piece's already-taken
+// no-op and append nothing, so the copy would serve again at the next open.
+// The retry publishes the loss's event a second time, which costs nothing:
+// a superseded event reports no write lost, and the engine's drain skips it.
+func (d *Durability) NameCopy(ctx context.Context, l Loss) error {
+	_, err := d.Lose(ctx, l)
 	if err != nil {
-		// A refused superseded loss keeps its piece taken, and a later
-		// drop's loss record naming the copy, the one the caller now owes,
-		// would be answered as the piece's already-taken no-op and append
-		// nothing. The piece goes back, so that record appends.
-		d.dir.release(piece{seq, ext})
+		d.dir.release(piece{l.Seq, l.Extent})
 	}
 	return err
 }

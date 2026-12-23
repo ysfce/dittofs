@@ -1057,3 +1057,32 @@ func TestACrashAtAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
 		t.Fatalf("after the crash the kept [8,16) no drop covered read %x missing %v, want E's bytes", got, missing)
 	}
 }
+
+// A drop whose naming of a kept copy is refused once, then retried to its
+// end, appends the naming on the retry: after a restart the dropped [0,8)
+// never reads the kept copy's bytes.
+func TestARetriedDropNamesAKeptCopyItsRefusedTryLeftUnnamed(t *testing.T) {
+	p, j, h := keptCopyAbandon(t)
+	open, ok := j.core.Streams().Stream(j.core.Durability().StreamIndex(fileOf(1))).OpenSegment()
+	if !ok {
+		t.Fatal("the stream of file 1 holds no open segment")
+	}
+	// The naming is the drop's first append: the deferred loss after it
+	// appends nothing until its unit runs.
+	if err := p.fixture.seam.Schedule(kit.Failing(kit.OpWrite, format.SegmentName(open), 1, syscall.ENOSPC)); err != nil {
+		t.Fatalf("schedule the refused write: %v", err)
+	}
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("the drop of [0,8) with its naming's write refused = %v, want the refused write", err)
+	}
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); err != nil {
+		t.Fatalf("the retried drop of [0,8): %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x55}) {
+		t.Fatalf("after the restart the dropped [0,8) read %x missing %v, want never the kept copy's bytes", got, missing)
+	}
+}
