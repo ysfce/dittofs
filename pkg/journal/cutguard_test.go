@@ -552,6 +552,58 @@ func TestAcknowledgeCountsADropWhoseRepackUnitAbandons(t *testing.T) {
 			if got, want := after.AcknowledgedExtentsDataLoss, before.AcknowledgedExtentsDataLoss+1; got != want {
 				t.Fatalf("Counters.AcknowledgedExtentsDataLoss = %d after the acknowledgement dropped W0's [0,16), want %d", got, want)
 			}
+			assertNeitherServesW0(t, p, j)
 		})
 	}
+}
+
+// A repack unit that abandons its copy before any acknowledgement runs
+// leaves the copy durable on disk at W0's version under its own sequence
+// number. An acknowledgement that runs after it, with no wait at all, drops
+// W0, and a restart then reads the truncated range missing: the abandoned
+// copy is withdrawn on disk, not only left out of the index.
+func TestAcknowledgeAfterAnAbandonedRepackUnitServesNoCopyAfterARestart(t *testing.T) {
+	w0 := rawRecordWrite(200, 3, 16, 0x11)
+	d := rawRemoval(uint8(format.KindTruncate), 301, 5, 8)
+	p := plantAck(t, []raw.Record{w0, rawRecordWriteOf(201, 4, 8, 0x44, fileOf(2))}, []raw.Record{d}, 0,
+		[]raw.Record{rawRecordWriteOf(400, 7, 8, 0x77, fileOf(3))})
+	j, h := p.open(t)
+
+	held := make(chan struct{})   // the repack holds its copies, nothing carried yet
+	resume := make(chan struct{}) // the repack may go on
+	j.core.SetAfterCopies(func(seg core.SegmentID) {
+		if seg == 1 {
+			close(held)
+			<-resume
+		}
+	})
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	rctx, rcancel := context.WithCancel(t.Context())
+	defer rcancel()
+	repacked := make(chan error, 1)
+	go func() {
+		_, err := j.Repack(rctx, 1<<30, RepackScope{Segments: []SegmentID{1}})
+		repacked <- err
+	}()
+	select {
+	case <-held:
+	case err := <-repacked:
+		t.Fatalf("the repack of segment 1 ended (%v) before it held its copies", err)
+	case <-time.After(time.Minute): // backstop only
+		t.Fatal("the repack of segment 1 never held its copies")
+	}
+	rcancel() // the unit's carry meets the cancelled context and abandons
+	close(resume)
+	if err := <-repacked; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Repack = %v, want the cancelled context: the unit abandons", err)
+	}
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x11}) || len(missing) != 1 {
+		t.Fatalf("the truncated range read %x missing %v, want it missing: W0's [0,16) dropped", got, missing)
+	}
+	assertNeitherServesW0(t, p, j)
 }
