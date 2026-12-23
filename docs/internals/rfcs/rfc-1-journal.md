@@ -1593,7 +1593,9 @@ reconcile-retained, is the exception: no window holds it again ([§3.3](#3.3%20O
 index, unless a snapshot hold keeps it ([§3.11](#3.11%20Snapshot%20holds)).
 
 At open, every loss record still on disk is placed in the ring, marked as found
-at open, so a restart does not hide a loss nobody had read. What one read means
+at open, so a restart does not hide a loss nobody had read. A withdrawal of an
+abandoned repack copy is the one exception: it reports no loss, so it is never
+placed ([§7.2](#7.2%20Repack)). What one read means
 is settled: `Losses` is the genuine read, the read whose call marks the events
 its copy carried served, and an in-process reopen — the served suppression
 lives in the process's memory, so a restart re-places every loss record on

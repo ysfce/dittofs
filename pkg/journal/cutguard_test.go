@@ -954,3 +954,39 @@ func TestAWithdrawalPublishesNoLossEvent(t *testing.T) {
 		}
 	}
 }
+
+// A drop over only part of a kept copy names the whole copy, yet after a
+// restart the kept bytes outside the drop still read: the drop waits on its
+// own unit, which copies the source's remaining kept part again before the
+// drop names the kept copy, so the new copy serves them.
+func TestAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded with its retiring unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	j.core.SetAfterCarry(nil)
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); err != nil {
+		t.Fatalf("DropSuperseded of [0,8) of the kept [0,16): %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
+		t.Fatalf("after the restart the kept [8,16) the drop did not cover read %x missing %v, want E's bytes", got, missing)
+	}
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x55}) {
+		t.Fatalf("after the restart the dropped [0,8) read %x missing %v, want never E's bytes", got, missing)
+	}
+}

@@ -712,9 +712,17 @@ func (p *Pass) abandon(ctx context.Context, seg core.SegmentID, copies []Copied,
 // copy is kept, the pieces of any other source record it coalesced with the
 // kept part included. It is recorded in the cut guard as unwithdrawn, as a
 // refused withdrawal is, so a drop in this process over any of its extent
-// names the whole copy before it answers. Overturned by a unit that, once a
-// deferred loss record is placed, finishes the repoint of its kept parts
-// instead of abandoning.
+// names the copy before it answers.
+//
+// decision: that loss names the whole copy, though the drop may cover only
+// part of it, and its record withholds the copy whole at the next open. No
+// kept byte is lost by it: a drop names a moved or unwithdrawn placement only
+// after its own unit has retired the source's segment, which copies the
+// source's remaining kept part again, and a drop whose unit abandons answers
+// with the error before it names anything. Overturned by a drop that names
+// an unwithdrawn copy with no unit of its own having copied the source's
+// remaining part, or by a unit that, once a deferred loss record is placed,
+// finishes the repoint of its kept parts instead of abandoning.
 func keepsDeferredPart(cp Copied, deferred []DeferredCopy) bool {
 	for _, dc := range deferred {
 		if dc.Loss.File != cp.File {
