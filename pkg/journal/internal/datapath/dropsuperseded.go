@@ -397,3 +397,12 @@ func (c *Core) SetDropCut(f func()) { c.dropCut = f }
 // fixtures, which cannot reach this package's test files. Overturned when
 // that row moves into this package.
 func (c *Core) SetAfterCopies(f func(core.SegmentID)) { c.repack.SetAfterCopies(f) }
+
+// SetAfterCarry installs f, run as a repack unit's carry has appended its
+// records and before it waits for them; an error f answers abandons the
+// unit, so a test can abandon one past its deferred loss records. It is
+// installed as SetAfterCopies is.
+//
+// decision: an exported setter with no production caller, for the reason
+// SetAfterCopies gives. Overturned when that row moves into this package.
+func (c *Core) SetAfterCarry(f func(core.SegmentID) error) { c.repack.SetAfterCarry(f) }

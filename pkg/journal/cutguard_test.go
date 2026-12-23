@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/raw"
 )
 
@@ -595,6 +597,7 @@ func abandonRepackOfSegmentOne(t *testing.T, j *Journal, whileHeld func()) {
 	close(resume)
 	if err := <-repacked; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Repack = %v, want the cancelled context: the unit abandons", err)
+
 	}
 }
 
@@ -748,4 +751,61 @@ func TestAResumedAcknowledgementAfterAnAbandonedRepackUnit(t *testing.T) {
 		t.Fatalf("the resumed Acknowledge, no share attached: %v", err)
 	}
 	assertNeitherServesW0(t, p, j)
+}
+
+// A withdrawal the device refuses leaves the copy on disk, and the unit
+// records it as owed: the acknowledgement that follows in the same process
+// names the copy with a loss record of its own before it answers, so a
+// restart still serves no W0 from it.
+func TestAnAcknowledgementNamesACopyWhoseWithdrawalFailed(t *testing.T) {
+	p := plantAbandonRow(t)
+	j, _ := p.open(t)
+	abandonRepackOfSegmentOne(t, j, func() {
+		// The withdrawal of W0's copy appends on file 1's stream, into its
+		// open segment: its one write there fails, and the stream rolls on.
+		open, ok := j.core.Streams().Stream(j.core.Durability().StreamIndex(fileOf(1))).OpenSegment()
+		if !ok {
+			t.Fatal("file 1's stream holds no open segment while the unit holds its copies")
+		}
+		if err := p.fixture.seam.Schedule(kit.Failing(kit.OpWrite, format.SegmentName(open), 1, syscall.EIO)); err != nil {
+			t.Fatalf("Schedule: %v", err)
+		}
+	})
+	if _, err := j.Acknowledge(t.Context(), segmentTwo); err != nil {
+		t.Fatalf("Acknowledge: %v", err)
+	}
+	assertNeitherServesW0(t, p, j)
+}
+
+// A unit that abandons once its carry has placed a deferred loss record keeps
+// the copy of the kept part of the record that loss names: the loss record
+// withholds the record whole at the next open, so a withdrawn copy would
+// leave the kept part reading from nowhere. After a restart the kept [0,16)
+// reads E's bytes.
+func TestAnAbandonedUnitKeepsTheCopyADeferredLossLeansOn(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded with its retiring unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	j.core.SetAfterCarry(nil)
+	// A close with no crash keeps every record the unit placed, the deferred
+	// loss record among them, whether or not its sync ran.
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 0, 16); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 16)) {
+		t.Fatalf("after the restart the kept [0,16) read %x missing %v, want E's bytes", got, missing)
+	}
 }

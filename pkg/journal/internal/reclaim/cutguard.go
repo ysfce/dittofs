@@ -231,6 +231,25 @@ func (g *CutGuard) noteMoved(file core.FileID, sc index.Piece) {
 	g.moved[k] = append(g.moved[k], sc)
 }
 
+// noteUnwithdrawn records p, a copy an abandoned unit could not withdraw on
+// disk, whether or not a drop wants its piece yet: the copy sits at its
+// source's version in no index, so a later drop of the piece reads no
+// placement of it, and only this record makes the drop name it — with a loss
+// record of its own, synced, before the drop answers, and failing the drop
+// while it cannot. The entry leaves as any other: once a loss record names
+// the copy, or its segment leaves the set.
+func (g *CutGuard) noteUnwithdrawn(file core.FileID, p index.Piece) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	k := pieceKey{file, p.Version}
+	if !slices.Contains(g.moved[k], p) {
+		g.moved[k] = append(g.moved[k], p)
+	}
+}
+
 // MovedFrom answers every recorded placement a repack moved a piece of file
 // at version v, overlapping extent e, away from — the sources its copies
 // displaced while some drop wanted the piece — in the order the units moved

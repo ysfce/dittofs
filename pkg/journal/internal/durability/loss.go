@@ -636,7 +636,9 @@ func (d *Durability) Place(ev core.LossEvent, dropped core.Seq) {
 // superseded, over the copy's extent: it raises no generation, leaves no
 // marker and reports no write lost, for the copied record still holds the
 // bytes. It runs even when ctx is done, since an abandoned unit is often a
-// cancelled one: only the layer's own refusals stop it.
+// cancelled one: only the layer's own refusals stop it. A refused withdrawal
+// hands the copy's piece back, so a later loss naming the copy appends its
+// record.
 //
 // decision: the record says the copy was dropped unsynced, whether or not its
 // sync completed, because that is the rule the withdrawal needs: an open
@@ -653,6 +655,13 @@ func (d *Durability) WithdrawCopy(ctx context.Context, tag core.ShareTag, file c
 		Share: tag, File: file, Extent: ext, Version: v, Seq: seq,
 		Reason: core.LossSuperseded,
 	})
+	if err != nil {
+		// A refused superseded loss keeps its piece taken, and a later
+		// drop's loss record naming the copy, the one the caller now owes,
+		// would be answered as the piece's already-taken no-op and append
+		// nothing. The piece goes back, so that record appends.
+		d.dir.release(piece{seq, ext})
+	}
 	return err
 }
 
