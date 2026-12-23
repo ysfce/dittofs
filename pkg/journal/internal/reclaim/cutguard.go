@@ -46,9 +46,9 @@ type CutGuard struct {
 	wants map[pieceKey][]wantedExtent
 	moved map[pieceKey][]index.Piece
 	// unwithdrawn holds, per file and version, the copies abandoned units
-	// left on disk and could not withdraw — or kept for a deferred loss's
-	// kept part — whatever any drop wanted: the drop that cuts a piece
-	// they overlap names them as it names moved's placements.
+	// left on disk and could not withdraw, whatever any drop wanted: the
+	// drop that cuts a piece they overlap names them as it names moved's
+	// placements.
 	//
 	// decision: the two sets share the drop's reading (MovedFrom) and its
 	// exit (ForgetMoved): an entry leaves once a loss record names it or
@@ -57,6 +57,20 @@ type CutGuard struct {
 	// copy, which no index entry points at. Overturned by an entry of
 	// either set that needs an exit the other must not take.
 	unwithdrawn map[pieceKey][]index.Piece
+	// kept holds, per file and version, the copies abandoned units kept on
+	// disk for a deferred loss's kept part (KeptFrom). The deferred loss
+	// withholds their source whole at the next open, so a kept copy is the
+	// one record of the kept part there: a drop names it only over what the
+	// drop covers, never whole as moved's and unwithdrawn's entries are.
+	//
+	// decision: only DropSuperseded reads this set (withholdKept); an
+	// acknowledgement's cut reads MovedFrom alone, so it never names a kept
+	// copy. The ceiling: an acknowledgement over the kept part of a record a
+	// unit abandoned past its carry drops it in this process, and a restart
+	// serves it from the kept copy again. Overturned by giving the
+	// acknowledgement's cut the same overlap-only naming, which is the
+	// next change to that cut.
+	kept map[pieceKey][]index.Piece
 }
 
 // pieceKey is the identity a drop names its piece by: the file whose content
@@ -90,7 +104,7 @@ type dropKey struct {
 func NewCutGuard() *CutGuard {
 	return &CutGuard{flights: map[core.SegmentID]*flight{}, dropping: map[dropKey]int{},
 		wants: map[pieceKey][]wantedExtent{}, moved: map[pieceKey][]index.Piece{},
-		unwithdrawn: map[pieceKey][]index.Piece{}}
+		unwithdrawn: map[pieceKey][]index.Piece{}, kept: map[pieceKey][]index.Piece{}}
 }
 
 // begin opens the flight of seg for file, before the copier appends a copy
@@ -248,9 +262,36 @@ func addLocked(set map[pieceKey][]index.Piece, file core.FileID, p index.Piece) 
 	}
 }
 
+// noteKept records p, a copy an abandoned unit kept on disk for a deferred
+// loss's kept part, for KeptFrom.
+func (g *CutGuard) noteKept(file core.FileID, p index.Piece) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	addLocked(g.kept, file, p)
+}
+
+// KeptFrom answers every kept copy of a piece of file at version v
+// overlapping extent e. The answer is a copy, so the caller owns it.
+func (g *CutGuard) KeptFrom(file core.FileID, e core.Extent, v core.Version) []index.Piece {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []index.Piece
+	for _, q := range g.kept[pieceKey{file, v}] {
+		if piecesOverlap(q.Extent.Off, q.Extent.Len, e.Off, e.Len) {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
 // noteUnwithdrawn records p, a copy an abandoned unit could not withdraw on
-// disk or kept for a deferred loss's kept part, whether or not a drop wants
-// its piece yet: the copy sits at its
+// disk, whether or not a drop wants its piece yet: the copy sits at its
 // source's version in no index, so a later drop of the piece reads no
 // placement of it, and only this record makes the drop name it — with a loss
 // record of its own, synced, before the drop answers, and failing the drop
@@ -300,6 +341,7 @@ func (g *CutGuard) ForgetMoved(file core.FileID, p index.Piece) {
 	k := pieceKey{file, p.Version}
 	g.moved[k] = slices.DeleteFunc(g.moved[k], func(q index.Piece) bool { return q == p })
 	g.unwithdrawn[k] = slices.DeleteFunc(g.unwithdrawn[k], func(q index.Piece) bool { return q == p })
+	g.kept[k] = slices.DeleteFunc(g.kept[k], func(q index.Piece) bool { return q == p })
 }
 
 func piecesOverlap(aOff, aLen, bOff, bLen int64) bool {

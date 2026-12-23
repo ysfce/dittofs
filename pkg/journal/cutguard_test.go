@@ -955,10 +955,9 @@ func TestAWithdrawalPublishesNoLossEvent(t *testing.T) {
 	}
 }
 
-// A drop over only part of a kept copy names the whole copy, yet after a
-// restart the kept bytes outside the drop still read: the drop waits on its
-// own unit, which copies the source's remaining kept part again before the
-// drop names the kept copy, so the new copy serves them.
+// A drop over only part of a kept copy that runs to its end leaves the kept
+// bytes outside the drop readable after a restart, and the dropped part
+// unread.
 func TestAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
 	p := plantDrop(t)
 	j, h := p.open(t)
@@ -988,5 +987,73 @@ func TestAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
 	}
 	if got, missing := readBytes(t, h2, fileOf(1), 0, 8); bytes.Contains(got, []byte{0x55}) {
 		t.Fatalf("after the restart the dropped [0,8) read %x missing %v, want never E's bytes", got, missing)
+	}
+}
+
+// keptCopyAbandon opens the plantDrop journal and drops [16,48) of E with the
+// retiring unit abandoned past its carry, so the unit's copy of the kept
+// [0,16) stays on disk, kept for the deferred loss that withholds E whole.
+func keptCopyAbandon(t *testing.T) (*ackPlant, *Journal, *Handle) {
+	t.Helper()
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	injected := errors.New("the unit abandons past its carry")
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg == 2 {
+			return injected
+		}
+		return nil
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded with its retiring unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	j.core.SetAfterCarry(nil)
+	return p, j, h
+}
+
+// A partial drop of a kept copy cancelled after it names the copy, before
+// its own unit copies the source's remaining part, names the copy only over
+// what it covers: after a restart the kept [8,16) it did not cover still
+// reads.
+func TestACancelledPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
+	p, j, h := keptCopyAbandon(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	j.core.SetDropCut(cancel) // after the naming, before the drop's own unit
+	if _, err := h.DropSuperseded(ctx, fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the drop of [0,8) cancelled at its cut = %v, want the cancelled context", err)
+	}
+	j.core.SetDropCut(nil)
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
+		t.Fatalf("after the restart the kept [8,16) no drop covered read %x missing %v, want E's bytes", got, missing)
+	}
+}
+
+// The same drop with the storage crashed at its cut, after the naming: what
+// the crash kept still serves the kept [8,16) the drop did not cover.
+func TestACrashAtAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
+	p, j, h := keptCopyAbandon(t)
+	crashed := make(chan error, 1)
+	j.core.SetDropCut(func() { crashed <- p.fixture.seam.Crash() })
+	_, _ = h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5})
+	select {
+	case err := <-crashed:
+		if err != nil {
+			t.Fatalf("crash: %v", err)
+		}
+	default:
+		t.Fatal("the drop of [0,8) never reached its cut")
+	}
+	_ = j.Close()
+	p.fs.FS = p.fixture.seam.FS()
+	_, h2 := p.open(t)
+	if got, missing := readBytes(t, h2, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
+		t.Fatalf("after the crash the kept [8,16) no drop covered read %x missing %v, want E's bytes", got, missing)
 	}
 }

@@ -683,7 +683,7 @@ func (p *Pass) abandon(ctx context.Context, seg core.SegmentID, copies []Copied,
 			errs = append(errs, fmt.Errorf("reclaim: noting the copy %d of file %v: %w", cp.Seq, cp.File, nerr))
 		}
 		if keepsDeferredPart(cp, deferred) {
-			p.cop.guard.noteUnwithdrawn(cp.File, unwithdrawnPiece(cp))
+			p.cop.guard.noteKept(cp.File, unwithdrawnPiece(cp))
 			continue
 		}
 		if werr := p.wait.WithdrawCopy(ctx, cp.Tag, cp.File, cp.Extent, cp.Version, cp.Seq); werr != nil {
@@ -710,18 +710,18 @@ func (p *Pass) abandon(ctx context.Context, seg core.SegmentID, copies []Copied,
 // decision: such a copy stays on disk unwithdrawn, whether or not its
 // deferred loss record became durable — appended, it may be — and the whole
 // copy is kept, the pieces of any other source record it coalesced with the
-// kept part included. It is recorded in the cut guard as unwithdrawn, as a
-// refused withdrawal is, so a drop in this process over any of its extent
-// names the copy before it answers.
+// kept part included. It is recorded in the cut guard as kept (KeptFrom):
+// a drop in this process over any of its extent names it, before the drop
+// answers, by a synced superseded loss record over only the part the drop
+// covers, which the next open cuts from the copy over that extent alone.
 //
-// decision: that loss names the whole copy, though the drop may cover only
-// part of it, and its record withholds the copy whole at the next open. No
-// kept byte is lost by it: a drop names a moved or unwithdrawn placement only
-// after its own unit has retired the source's segment, which copies the
-// source's remaining kept part again, and a drop whose unit abandons answers
-// with the error before it names anything. Overturned by a drop that names
-// an unwithdrawn copy with no unit of its own having copied the source's
-// remaining part, or by a unit that, once a deferred loss record is placed,
+// decision: the copy is named only over the drop's own extent, whenever the
+// drop names it — before its own unit runs, and whether the drop then
+// answers, fails or is cut off by a crash — so no kept byte outside what a
+// drop covers is ever named lost. The record also cuts content below the
+// copy's version over that extent, which the drop takes anyway. Overturned by
+// a drop path that names a kept copy through the whole-copy ledger
+// (MovedFrom), or by a unit that, once a deferred loss record is placed,
 // finishes the repoint of its kept parts instead of abandoning.
 func keepsDeferredPart(cp Copied, deferred []DeferredCopy) bool {
 	for _, dc := range deferred {

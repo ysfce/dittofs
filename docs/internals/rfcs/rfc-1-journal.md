@@ -3086,9 +3086,13 @@ number over its extent with the synced bit clear, so an open withholds the copy
 whole and cuts nothing else, and the source keeps serving
 ([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)). A copy of a record that a deferred loss
 record the unit already placed names is kept: that record withholds its dropped record whole, so the
-copy holds the kept part. A kept copy and a refused withdrawal are both owed: a later drop of the
-copy's piece names the whole copy with a loss record of its own before it answers, and fails while
-it cannot. A drop waiting on the unit answers only after that. The copy's place joins its file's
+copy holds the kept part. A kept copy and a refused withdrawal are both owed, and a later drop of
+the copy's piece names the copy with a loss record of its own before it answers, and fails while it
+cannot. A refused withdrawal is named whole, since its source still holds every byte. A kept copy is
+the one record of its kept part once the deferred loss withholds the source, so a drop names it
+only over the extent the drop covers, by a synced `superseded` loss record that cuts the copy there
+alone; whether the drop then answers, fails or is cut off by a crash, no kept byte outside it is
+withheld. An acknowledgement does not yet name a kept copy. A drop waiting on the unit answers only after that. The copy's place joins its file's
 drop ranges before the withdrawal appends, so the withdrawal stays live while the copy is on disk.
 The record reports no write lost: it raises no generation and publishes no loss event, in the
 running journal or found at open, and the engine's drain would skip one anyway ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)).
