@@ -3082,8 +3082,11 @@ holds, and the copy is in none. Before the unit ends, the pass **MUST** append
 and sync one `superseded` loss record per copy, naming the copy's own sequence
 number over its extent with the synced bit clear, so an open withholds the copy
 whole and cuts nothing else, and the source keeps serving
-([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)). A drop waiting on the unit answers only after
-that. The record reports no write lost: it raises no generation, and the engine's drain skips it ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)).
+([RFC 28 §2.3](rfc-28-journal-format.md#2.3%20Records)). A copy of a record that a deferred loss
+record the unit already placed names is kept: that record withholds its dropped record whole, so the
+copy holds the kept part. A refused withdrawal is owed: a later drop of the copy's piece names the
+copy with a loss record of its own before it answers, and fails while it cannot. A drop waiting on
+the unit answers only after that. The record reports no write lost: it raises no generation, and the engine's drain skips it ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)).
 
 **A carried header-only record keeps both its numbers.** A release, removal,
 loss, offloaded or unmark record carried forward is the same record in a new place.
