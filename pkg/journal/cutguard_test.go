@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"syscall"
 	"testing"
 	"time"
@@ -858,15 +859,47 @@ func TestAWithdrawalOutlivesItsSourceWhileTheCopyStands(t *testing.T) {
 		t.Fatalf("Acknowledge: %v", err)
 	}
 	// W0's source retires with segment 1, its file 2 record carried away.
-	if _, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{1}}); err != nil {
-		t.Fatalf("the repack of segment 1: %v", err)
-	}
-	wantRetired(t, p.fixture, 1)
-	if _, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{SegmentID(withdrawals)}}); err != nil {
-		t.Fatalf("the repack of the withdrawal's segment %d: %v", withdrawals, err)
-	}
-	wantRetired(t, p.fixture, withdrawals)
+	repackUntilRetired(t, p, j, 1)
+	repackUntilRetired(t, p, j, withdrawals)
 	assertNeitherServesW0(t, p, j)
+}
+
+// repackUntilRetired repacks segment id until its file is retired. A pass the
+// journal runs on its own may hold the segment's claim when the call comes,
+// and the call then skips it, so each round asks again until the segment is
+// gone or the backstop ends the wait.
+func repackUntilRetired(t *testing.T, p *ackPlant, j *Journal, id core.SegmentID) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute) // backstop only
+	for {
+		if _, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{SegmentID(id)}}); err != nil {
+			t.Fatalf("the repack of segment %d: %v", id, err)
+		}
+		if segmentRetired(t, p.fixture, id) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("segment %d still holds its header after repeated repacks, want it retired", id)
+		}
+		time.Sleep(time.Millisecond) // a polling loop's pause
+	}
+}
+
+// segmentRetired reports whether segment id has been retired: unlinked, or
+// recycled as a spare whose header slot names no take.
+func segmentRetired(t *testing.T, fixture *assembledJournal, id core.SegmentID) bool {
+	t.Helper()
+	f, err := fixture.seam.FS().Open(format.SegmentName(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		t.Fatalf("open segment %d: %v", id, err)
+	}
+	defer func() { _ = f.Close() }()
+	b := make([]byte, format.SegmentHeaderSize)
+	n, _ := f.ReadAt(b, 0)
+	return bytes.Equal(b[:n], make([]byte, n))
 }
 
 // The kept-part copy an abandoned unit leaves for its deferred loss record is
