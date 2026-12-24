@@ -902,10 +902,9 @@ func segmentRetired(t *testing.T, fixture *assembledJournal, id core.SegmentID) 
 	return bytes.Equal(b[:n], make([]byte, n))
 }
 
-// The kept-part copy an abandoned unit leaves for its deferred loss record is
-// still a copy nothing names: a later drop of the kept part in the same
-// process names it with a loss record of its own, so a restart serves the
-// dropped kept part from no placement.
+// The kept-part copy an abandoned unit publishes is a placement like any
+// other: a later drop of the kept part in the same process cuts it, so a
+// restart serves the dropped kept part from no placement.
 func TestADropOfAKeptPartNamesTheCopyAnAbandonedUnitKept(t *testing.T) {
 	p := plantDrop(t)
 	j, h := p.open(t)
@@ -995,8 +994,8 @@ func TestAPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
 }
 
 // keptCopyAbandon opens the plantDrop journal and drops [16,48) of E with the
-// retiring unit abandoned past its carry, so the unit's copy of the kept
-// [0,16) stays on disk, kept for the deferred loss that withholds E whole.
+// retiring unit abandoned past its carry, so the unit publishes its copy of
+// the kept [0,16) and E's segment stays standing.
 func keptCopyAbandon(t *testing.T) (*ackPlant, *Journal, *Handle) {
 	t.Helper()
 	p := plantDrop(t)
@@ -1018,10 +1017,9 @@ func keptCopyAbandon(t *testing.T) (*ackPlant, *Journal, *Handle) {
 	return p, j, h
 }
 
-// A partial drop of a kept copy cancelled after it names the copy, before
-// its own unit copies the source's remaining part, names the copy only over
-// what it covers: after a restart the kept [8,16) it did not cover still
-// reads.
+// A partial drop of a published kept copy cancelled at its cut, before its
+// own unit copies the copy's remaining part, takes only what it covers: after
+// a restart the kept [8,16) it did not cover still reads.
 func TestACancelledPartialDropOfAKeptCopyKeepsTheRestOfIt(t *testing.T) {
 	p, j, h := keptCopyAbandon(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1157,5 +1155,83 @@ func assertOnlyTheDroppedPartLost(t *testing.T, j *Journal, h *Handle, when stri
 	}
 	if got, _ := readBytes(t, h, fileOf(1), 16, 32); bytes.Contains(got, []byte{0x55}) {
 		t.Errorf("%s: the dropped [16,48) read %x, want never E's bytes", when, got)
+	}
+}
+
+// A drop of [0,8) that waits on the unit a drop of [16,48) runs, which
+// abandons past its carry and publishes its copy of the kept [0,16), reports
+// only what it dropped: the kept [8,16) is no loss in Since or in the ring,
+// before or after a restart, and still reads E's bytes.
+func TestADropWaitingOnAnAbandonedUnitReportsOnlyItsPart(t *testing.T) {
+	p := plantDrop(t)
+	j, h := p.open(t)
+	if err := j.core.WaitSpares(t.Context()); err != nil {
+		t.Fatalf("WaitSpares: %v", err)
+	}
+	waiting := make(chan struct{}, 1)
+	j.core.SetCutHooks(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}, nil, nil)
+	injected := errors.New("the unit abandons past its carry")
+	first := make(chan struct{}, 1) // the hook abandons segment 2's first unit alone
+	first <- struct{}{}
+	second := make(chan error, 1)
+	j.core.SetAfterCarry(func(seg core.SegmentID) error {
+		if seg != 2 {
+			return nil
+		}
+		select {
+		case <-first:
+		default:
+			return nil
+		}
+		go func() {
+			pending, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 0, Len: 8}}, Version{Counter: 5})
+			if err == nil && len(pending) != 0 {
+				err = errors.New("the drop of [0,8) left parts pending")
+			}
+			second <- err
+		}()
+		select {
+		case <-waiting: // the drop of [0,8) waits on this unit
+		case <-time.After(time.Minute): // backstop only
+		}
+		return injected
+	})
+	if _, err := h.DropSuperseded(t.Context(), fileOf(1), []Extent{{Off: 16, Len: 32}}, Version{Counter: 5}); !errors.Is(err, injected) {
+		t.Fatalf("DropSuperseded of [16,48) with its unit abandoned past the carry = %v, want the injected abandon", err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("DropSuperseded of [0,8): %v", err)
+	}
+	assertKeptNotLost(t, j, h, "before the restart")
+	j2, h2 := restartAckPlant(t, p, j)
+	assertKeptNotLost(t, j2, h2, "after the restart")
+}
+
+// assertKeptNotLost fails if Since or the loss ring reports a loss over file
+// 1's kept [8,16), or if it reads anything but E's bytes.
+func assertKeptNotLost(t *testing.T, j *Journal, h *Handle, when string) {
+	t.Helper()
+	kept := Extent{Off: 8, Len: 8}
+	over := func(e Extent) bool { return e.Off < kept.Off+kept.Len && kept.Off < e.Off+e.Len }
+	for c, err := range h.Since(t.Context(), fileOf(1), Version{}) {
+		if err != nil {
+			t.Fatalf("%s: Since: %v", when, err)
+		}
+		if c.Kind == ChangeLoss && over(c.Extent) {
+			t.Errorf("%s: Since yields a loss over %v, want none over the kept [8,16): the drops covered [0,8) and [16,48)", when, c.Extent)
+		}
+	}
+	for _, ev := range j.Losses() {
+		if ev.File == fileOf(1) && ev.Reason == LossAcknowledged && over(ev.Extent) {
+			t.Errorf("%s: the ring holds an acknowledged loss over %v, want none over the kept [8,16)", when, ev.Extent)
+		}
+	}
+	if got, missing := readBytes(t, h, fileOf(1), 8, 8); len(missing) != 0 || !bytes.Equal(got, bytes.Repeat([]byte{0x55}, 8)) {
+		t.Errorf("%s: the kept [8,16) read %x missing %v, want E's bytes", when, got, missing)
 	}
 }
