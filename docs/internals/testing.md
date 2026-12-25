@@ -678,8 +678,9 @@ plain tests. Past the seeds, two suites fuzz a fixed list of targets on develop:
 - **Nightly, `fuzz`** (22:13 UTC): one serial cell, five minutes a target, about an hour and a
   half in all: the storage stack's targets, the journal against its model, and the NFS and SMB
   codecs' round trips, `FuzzCodec` in `internal/adapter/nfs/wire`, `nfs/ops/mount`, `nlm`,
-  `nsm` and `cb`, and in `internal/adapter/smb/wire`, and the security descriptor's,
-  `FuzzDescriptor` in `internal/adapter/translate`. `fuzz-engine` runs `FuzzEngine` for ten
+  `nsm` and `cb`, and in `internal/adapter/smb/wire`, the security descriptor's,
+  `FuzzDescriptor` in `internal/adapter/translate`, and the messages of an NTLM sign-in,
+  `FuzzNTLMMessage` in `internal/adapter/gss`. `fuzz-engine` runs `FuzzEngine` for ten
   minutes beside it, non-blocking.
 - **Weekly, `fuzz-weekly`** (Saturday 02:13 UTC): every target of `fuzz` for an hour, and the
   NFSv3 and NFSv4 codecs, which run only here. A target replays its seeds before it mutates, and
